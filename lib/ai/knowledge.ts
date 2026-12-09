@@ -1,5 +1,6 @@
 import type { ZiweiChart } from '@/lib/ziwei/types';
 import { cornellReferences } from './cornell';
+import type { AnswerSources } from './read-answer';
 import { viPalace, viStar } from '@/lib/i18n/vi';
 import { DATASET_DIMS, lookupDataset, type DatasetRow, type DatasetDim } from '@/lib/ai/dataset-v4';
 import type { lunarMonthContext } from './lunar-month-context';
@@ -21,7 +22,7 @@ const QUESTION_PALACES: [RegExp, string][] = [
   [/tật ách|sức khỏe|bệnh|ốm|tai nạn|phẫu thuật/i, '疾厄'],
   [/thiên di|đi xa|xuất ngoại|di chuyển|định cư|ra ngoài/i, '迁移'],
   [/nô bộc|bạn bè|quý nhân|tiểu nhân|giao hữu/i, '交友'],
-  [/quan lộc|sự nghiệp|công việc|nghề|đổi việc|thăng chức|kinh doanh|khởi nghiệp/i, '官禄'],
+  [/quan lộc|onboard|nhận việc|đi làm|sự nghiệp|công việc|nghề|đổi việc|thăng chức|kinh doanh|khởi nghiệp/i, '官禄'],
   [/điền trạch|nhà|đất|bất động sản/i, '田宅'],
   [/phúc đức|tinh thần|phúc phần/i, '福德'],
   [/phụ mẫu|cha mẹ|bố mẹ|giấy tờ|hợp đồng/i, '父母'],
@@ -37,6 +38,28 @@ const DIM_LABEL: Record<DatasetDim, string> = {
   wealth: 'Tài vận', health: 'Sức khỏe', family: 'Huynh đệ', children: 'Con cái', move: 'Thiên di',
   friends: 'Bạn bè', home: 'Điền trạch', spirit: 'Phúc đức', parents: 'Cha mẹ',
 };
+
+const VOID_MARKERS = new Set(['旬空', '副旬', '截空', '副截']);
+
+export function tuanTrietPlacements(chart: ZiweiChart) {
+  return chart.palaces.flatMap(p => p.stars.filter(s => VOID_MARKERS.has(s.name))
+    .map(s => ({ star: s.name, palace: p.name, branch: p.branch, brightness: s.brightnessRaw })));
+}
+
+const READING_TERMS: [RegExp, string[]][] = [
+  [/vô chính diệu|mượn sao|借星|空宫/iu, ['空宫', '借星', '借对宫']],
+  [/thân cư|cung thân|身宫/iu, ['身宫']],
+  [/tam hợp|tam phương|hội chiếu/iu, ['三方', '会照']],
+  [/đối cung|xung chiếu/iu, ['对宫']],
+  [/giáp cung|hai cung giáp/iu, ['夹宫', '夹命']],
+  [/cách cục|phá cách/iu, ['格局', '破格']],
+  [/miếu|vượng|hãm địa/iu, ['庙旺', '落陷']],
+  [/tự hoá|tự hóa|自化/iu, ['自化']],
+  [/phi hoá|phi hóa|phi tinh|飞化/iu, ['飞化']],
+];
+export function readingTerms(question: string) {
+  return READING_TERMS.flatMap(([pattern, terms]) => pattern.test(question) ? terms : []);
+}
 
 function datasetDims(chart: ZiweiChart, question: string): DatasetDim[] {
   const palaces = new Set<string>();
@@ -54,6 +77,20 @@ function datasetDims(chart: ZiweiChart, question: string): DatasetDim[] {
   }
   dims.sort((a, b) => Number(a === 'overview') - Number(b === 'overview'));
   return dims.length ? dims : [...DATASET_DIMS];
+}
+
+/** Resolve a short follow-up against the latest topical user question in this thread. */
+export function readingQuestion(chart: ZiweiChart, question: string, previous: string[]) {
+  const focused = (text: string) => datasetDims(chart, text).length < DATASET_DIMS.length
+    || chart.palaces.some(p => p.stars.some(s => text.toLowerCase().includes(viStar(s.name).toLowerCase())));
+  if (focused(question) || /tổng quan|toàn bộ|chủ đề khác|câu hỏi mới/i.test(question)) return question;
+  const follows = /(?:nói|giải thích|phân tích|luận) (?:rõ|kỹ|thêm|tiếp)|thì sao|vậy|điều đó|điểm này|có tốt|có nên|lưu ý|tháng|ngày|năm|đại hạn/i.test(question);
+  if (!follows) return question;
+  for (const prior of previous) {
+    if (focused(prior) || readingTerms(prior).length) return question + '\n' + prior;
+    if (/tổng quan|toàn bộ|chủ đề khác|câu hỏi mới/i.test(prior)) break;
+  }
+  return question;
 }
 
 interface TraceCtx { trace: Trace; parent: Observation }
@@ -82,10 +119,25 @@ function monthlyPassages(row: DatasetRow, preferred: DatasetDim[], month: NonNul
   return candidates.sort((a, b) => b.score - a.score);
 }
 
-export async function knowledgeBlock(chart: ZiweiChart, question: string, tr?: TraceCtx, month?: MonthContext, summary = false) {
+/**
+ * `opts.dims` — task routing override (e.g. a date-selection question about starting a job reads only the
+ * career topic instead of all 13). `opts.timingNotes: false` skips the 斗君/流月/流日 layout lectures
+ * when the engine already supplies the computed day facts.
+ */
+export async function knowledgeBlock(chart: ZiweiChart, question: string, tr?: TraceCtx, month?: MonthContext, summary = false, daily = false, opts: { dims?: DatasetDim[]; timingNotes?: boolean } = {}) {
   const span = tr?.trace.span('knowledge.dataset-v4', { parent: tr.parent });
   const lookup = await lookupDataset(chart);
-  const wantedDims = datasetDims(chart, question);
+  const wantedDims = opts.dims ?? datasetDims(chart, question);
+  const relevantBranches = new Set(chart.palaces
+    .filter(p => wantedDims.includes(PALACE_DIM[base(p.name)]))
+    .flatMap(p => [0, 4, 6, 8].map(offset => (p.branch + offset) % 12)));
+  const markerTerms = new Set(tuanTrietPlacements(chart)
+    .filter(p => relevantBranches.has(p.branch)).map(p => p.star));
+  if (markerTerms.has('截空') || markerTerms.has('副截')) markerTerms.add('截路');
+  if (markerTerms.has('副旬')) markerTerms.add('旬空');
+  if (markerTerms.has('副截')) markerTerms.add('截空');
+  const techniques = readingTerms(question);
+  const passageTerms = [...techniques, ...markerTerms];
   const usedDims: DatasetDim[] = [];
   const sections: string[] = [];
   let monthlyChars = 0;
@@ -103,7 +155,7 @@ ${excerpt}`;
   }
   // A natal caution stays useful as background when a month-specific interpretation is absent.
   // Pick it from the topic of the actual monthly palace, preserving its original wording.
-  if (month && lookup.row) {
+  if (month && lookup.row && /lưu ý|chú ý|nhắc nhở|nên|lời khuyên|đề phòng/i.test(question)) {
     const flows = '流月命宫' in month ? [month] : '初一至十五' in month ? [month.初一至十五, month.十六至月底] : [];
     const dims = new Set(flows.map(f => PALACE_DIM[base(f.流月命宫.本命宫 ?? '')]).filter(Boolean));
     for (const dim of dims) {
@@ -116,63 +168,92 @@ ${excerpt}`;
       if (!usedDims.includes(dim)) usedDims.push(dim);
     }
   }
-  const dimsToRead = summary ? [...new Set([...wantedDims, ...DATASET_DIMS])] : wantedDims;
+  // A routed task (opts.dims) wins over summary mode: an overview of every topic is noise for e.g. a date question.
+  const dimsToRead = summary && !opts.dims ? [...new Set([...wantedDims, ...DATASET_DIMS])] : wantedDims;
   const topics = dimsToRead.flatMap(dim => {
     const source = lookup.row?.c[dim]?.trim();
     return source ? [{ dim, source }] : [];
   });
   // A broad question gets an excerpt from each available topic in this chart's row.
   // Share the same context budget across topics, including their citation labels.
-  const perTopicBudget = Math.floor((BUDGET_DATASET_TOTAL - monthlyChars) / Math.max(topics.length, 1));
+  // In a palace reading the other three palaces qualify the main topic.
+  const mainPalace = chart.palaces.find(p => question.toLowerCase().startsWith(
+    'luận cung ' + viPalace(p.name).toLowerCase() + ' của tôi'));
+  const mainDim = mainPalace && PALACE_DIM[base(mainPalace.name)];
+  const topicWeight = topics.length + Number(topics.some(t => t.dim === mainDim));
+  const share = (BUDGET_DATASET_TOTAL - monthlyChars) / Math.max(topicWeight, 1);
   for (const { dim, source } of topics) {
     const label = `[Dataset v4 · ${DIM_LABEL[dim]}]`;
-    const budget = Math.min(BUDGET_DATASET_PER_DIM, perTopicBudget - label.length - 3);
+    const budget = Math.min(BUDGET_DATASET_PER_DIM, Math.floor(share * (dim === mainDim ? 2 : 1)) - label.length - 3);
     // Keep complete lines so truncation cannot drop a qualification mid-sentence.
     let excerpt = source;
     if (source.length > budget) {
+      const palace = chart.palaces.find(p => PALACE_DIM[base(p.name)] === dim);
+      const stars = palace?.stars.filter(s => s.type === 'major' || s.type === 'sha' || s.siHua
+        || ['左辅', '右弼'].includes(s.name)) ?? [];
       const prefix = source.slice(0, budget);
-      const end = Math.max(prefix.lastIndexOf('\n'), prefix.lastIndexOf('。') + 1);
-      excerpt = prefix.slice(0, end).trim();
+      const candidates = source.split(/\n\s*\n/).map(part => part.trim()).filter(part =>
+        part && part.length <= budget / 2 && !prefix.includes(part) && !/^#+ [^\n]+$/.test(part))
+        .map(part => ({ part, score: passageTerms.filter(term => part.includes(term)).length * 3
+          + stars.filter(star => part.includes(star.name)).length
+          + stars.filter(star => star.siHua && part.includes(star.name + '化' + star.siHua)).length }))
+        .filter(hit => hit.score > 0).sort((a, b) => b.score - a.score);
+      const extra: string[] = [];
+      let extraChars = 0;
+      for (const { part } of candidates) {
+        if (extra.includes(part) || extraChars + part.length + 2 > budget / 2) continue;
+        extra.push(part);
+        extraChars += part.length + 2;
+      }
+      const lead = source.slice(0, budget - extraChars);
+      const end = Math.max(lead.lastIndexOf('\n'), lead.lastIndexOf('。') + 1);
+      excerpt = [lead.slice(0, end).trim(), ...extra].filter(Boolean).join('\n\n');
     }
     if (!excerpt) continue;
     if (!usedDims.includes(dim)) usedDims.push(dim);
     sections.push(`${label}\n${excerpt}`);
   }
+  const datasetText = sections.join('\n\n');
   const terms = new Map<string, number>();
   for (const [pattern, palace] of QUESTION_PALACES) {
-    if (pattern.test(question)) terms.set(palace.length === 1 ? palace + '宫' : palace, 5);
+    if (pattern.test(question)) terms.set(palace.length === 1 ? palace + '宫' : palace, 6);
   }
-  const fallbackStars: string[] = [];
-  const lowerQuestion = question.toLowerCase();
   for (const palace of chart.palaces) {
     for (const star of palace.stars) {
-      if (lowerQuestion.includes(viStar(star.name).toLowerCase())) terms.set(star.name, 8);
-      else if (star.type === 'major' && palace.isMingGong) fallbackStars.push(star.name);
+      if (question.toLowerCase().includes(viStar(star.name).toLowerCase())) terms.set(star.name, 8);
+      else if (star.type === 'major' && palace.isMingGong && !terms.has(star.name)) terms.set(star.name, 1);
     }
   }
-  if (month && !month.状态) {
-    for (const term of ['斗君', '月令', '流月']) terms.set(term, 12);
-  }
+  for (const marker of markerTerms) terms.set(marker, 3);
+  for (const term of techniques) terms.set(term, 8);
+  if ((month || daily) && opts.timingNotes !== false) for (const term of ['斗君', '月令', '流月']) terms.set(term, 12);
+  if (daily && opts.timingNotes !== false) for (const term of ['流日', '十二天', '一个月里的日子']) terms.set(term, 16);
+  if (/tiểu hạn/i.test(question)) terms.set('小限', 6);
   if (/đại hạn/i.test(question)) terms.set('大限', 6);
-  if (/lưu niên/i.test(question)) terms.set('流年', 6);
-  if (!terms.size) for (const star of fallbackStars) terms.set(star, 1);
-  let cornell: Awaited<ReturnType<typeof cornellReferences>>;
-  let cornellAvailable = true;
-  try { cornell = await cornellReferences(terms); }
-  catch (error) {
-    cornellAvailable = false;
-    console.error('[interpret] Không đọc được ghi chú Cornell:', error);
-    cornell = [];
-  }
-  const datasetText = sections.join('\n\n');
+  if (/lưu niên|năm/i.test(question)) terms.set('流年', 6);
+  const notes = await cornellReferences(terms).catch(error => {
+    console.error('[interpret] Không đọc được thư viện Thiên Kỷ:', error);
+    return [];
+  });
   const text = [datasetText || '此问题没有可用的数据集原文。缺少数据集依据时不要伪造出处。',
-    ...cornell.map(rule => [rule.label, rule.text, ...rule.visuals].join('\n'))].join('\n\n');
+    ...notes.map(note => [note.label, note.text, ...note.visuals].join('\n'))].join('\n\n');
   const stats = { dataset: { key: lookup.key, source: lookup.source, dims: usedDims, chars: datasetText.length },
-    cornell: { available: cornellAvailable, labels: cornell.map(rule => rule.label) }, totalChars: text.length };
+    references: notes.map(note => note.label), totalChars: text.length };
   span?.end({
     output: { hit: !!lookup.row, chars: stats.dataset.chars },
     metadata: { key: lookup.key, source: lookup.source, wantedDims, usedDims, monthlyChars },
     level: lookup.source === 'error' ? 'ERROR' : sections.length ? 'DEFAULT' : 'WARNING',
   });
-  return { text, stats };
+  const sources: AnswerSources = {};
+  for (const section of sections) {
+    const label = section.match(/^\[Dataset v4 · [^\]]+\]/)?.[0];
+    if (!label) continue;
+    const excerpt = section.slice(label.length).trim();
+    sources[label] = { excerpt: [sources[label]?.excerpt, excerpt].filter(Boolean).join('\n\n') };
+  }
+  for (const note of notes) {
+    const url = note.text.match(/\]\((https:\/\/www\.bilibili\.com\/video\/[^)]+)\)/)?.[1];
+    sources[note.label] = { excerpt: [note.text, ...note.visuals].join('\n'), url };
+  }
+  return { text, stats, sources };
 }

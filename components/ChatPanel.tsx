@@ -1,6 +1,8 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
+import AiContent from './AiContent';
 import ReadingPending from './ReadingPending';
+import PeerReviewToggle from './PeerReviewToggle';
 import { useReading } from './useReading';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart } from '@/lib/ziwei/types';
@@ -20,7 +22,7 @@ const PRESET_QUESTIONS = [
 ];
 
 export default function ChatPanel({ chart }: ChatPanelProps) {
-  const { messages, loading, send, stop } = useReading(chart);
+  const { messages, loading, stage, send, stop } = useReading(chart);
   const [input, setInput] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -37,9 +39,12 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
   return (
     <div className="flex flex-col h-full rounded-xl overflow-hidden card-glass">
       {/* 标题 */}
-      <div className="px-4 py-3 flex-shrink-0" style={{ borderBottom: '1px solid var(--t-border)' }}>
-        <h3 className="text-xs font-medium tracking-widest" style={{ color: 'var(--t-gold)' }}>Giải đọc lá số AI</h3>
-        <p className="text-[10px] mt-0.5" style={{ color: 'var(--t-faint)' }}>Theo lá số và Dataset v4</p>
+      <div className="px-4 py-3 flex-shrink-0 flex items-start justify-between gap-2" style={{ borderBottom: '1px solid var(--t-border)' }}>
+        <div>
+          <h3 className="text-xs font-medium tracking-widest" style={{ color: 'var(--t-gold)' }}>Giải đọc lá số AI</h3>
+          <p className="text-[10px] mt-0.5" style={{ color: 'var(--t-faint)' }}>Theo lá số và Dataset v4</p>
+        </div>
+        <PeerReviewToggle disabled={loading} />
       </div>
 
       {/* 消息列表 */}
@@ -78,10 +83,9 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
                   <div className="text-[10px] mb-1" style={{ color: 'var(--t-faint)' }}>Thầy Tử Vi ·</div>
                 )}
                 <div className="whitespace-pre-wrap text-xs leading-relaxed">
-                  {msg.content}
-                  {loading && i === messages.length - 1 && msg.role === 'assistant' && (
-                    <span className="inline-block w-1.5 h-3 ml-0.5 animate-pulse" style={{ background: 'var(--t-gold)', opacity: 0.6 }} />
-                  )}
+                  {msg.role === 'assistant'
+                    ? <AiContent text={msg.content} sources={msg.sources} streaming={loading && i === messages.length - 1} />
+                    : msg.content}
                 </div>
               </div>
             </motion.div>
@@ -90,7 +94,7 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
         {messages[messages.length - 1]?.stopped && (
           <p role="status" className="text-xs" style={{ color: 'var(--t-faint)' }}>Đã dừng trả lời.</p>
         )}
-        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending />}
+        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending stage={stage} />}
       </div>
 
       {/* 预设问题 */}

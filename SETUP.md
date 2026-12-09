@@ -4,6 +4,32 @@
 
 ---
 
+## Run with Docker on Windows or Linux
+
+Use Docker Desktop in Linux container mode on Windows, or Docker Engine on Linux.
+From the repository root, run these commands in PowerShell or a Linux shell.
+
+```sh
+docker build -t ziwei-local .
+docker run -d --name ziwei -p 127.0.0.1:3000:3000 -v ziwei-data:/app/data ziwei-local
+```
+
+Open [the chart app](http://localhost:3000/chart). Chart generation works without an API key.
+The named volume retains downloaded year files, cached rows and traces when the container is replaced.
+Dataset v4 downloads the requested birth year on first use and verifies its checksum.
+For offline use, copy a previously downloaded year into the running container, for example
+`docker cp data/dataset-v4/year-2001.jsonl.zst ziwei:/app/data/dataset-v4/`.
+
+For AI interpretation, choose this run command when creating the container, with
+`ANTHROPIC_API_KEY` set in your host environment. API usage is billed by the provider.
+
+```sh
+docker run -d --name ziwei -p 127.0.0.1:3000:3000 -v ziwei-data:/app/data -e ANTHROPIC_API_KEY ziwei-local
+```
+
+Alternatively, use `-e AI_PROVIDER=zai -e ZAI_API_KEY` with your Z.ai key.
+Use `docker stop ziwei` and `docker start ziwei` to stop and resume the app.
+
 ## Prerequisites
 
 | Tool                    | Version | Notes                                                     |
@@ -12,7 +38,7 @@
 | npm                     | ≥ 10   | Bundled with Node 20                                      |
 | Git                     | any     | For cloning                                               |
 | Claude CLI (`claude`) | latest  | For AI interpretation — local, uses your subscription    |
-| Docker + docker compose | any     | Optional — only if you want Langfuse tracing (see below) |
+| Docker + docker compose | any     | Optional for native development; used for the container and local Langfuse |
 
 Install Claude CLI if you haven't:
 

@@ -11,6 +11,18 @@ declare module 'lunar-javascript' {
     getMonthZhi(): string;
     getDayGan(): string;
     getDayZhi(): string;
+    /** 通书择日（2026-11-23 补：lib/ziwei/almanac.ts） */
+    getZhiXing(): string;
+    getDayTianShen(): string;
+    getDayTianShenType(): string;
+    getDayTianShenLuck(): string;
+    getDayChong(): string;
+    getDayChongShengXiao(): string;
+    getDaySha(): string;
+    getDayYi(): string[];
+    getDayJi(): string[];
+    getDayJiShen(): string[];
+    getDayXiongSha(): string[];
     /** 换算成公历(2026-08-05 补声明:lib/ziwei/share.ts 早在用，只是从前靠 as any 绕过) */
     getSolar(): Solar;
   }

@@ -125,6 +125,7 @@ export async function* streamClaudeCode(
   messages: ChatTurn[],
   signal: AbortSignal,
   onInfo?: OnInfo,
+  model = process.env.CLAUDE_CODE_MODEL,
 ): AsyncGenerator<string> {
   const args = [
     '-p',
@@ -138,7 +139,7 @@ export async function* streamClaudeCode(
     '--no-session-persistence',
     '--system-prompt', system,
   ];
-  if (process.env.CLAUDE_CODE_MODEL) args.push('--model', process.env.CLAUDE_CODE_MODEL);
+  if (model) args.push('--model', model);
 
   let resultError: string | null = null;
   for await (const ev of runJsonl(process.env.CLAUDE_CODE_BIN || 'claude', args, transcriptPrompt(messages), signal)) {
@@ -175,6 +176,8 @@ export async function* streamCodex(
   messages: ChatTurn[],
   signal: AbortSignal,
   onInfo?: OnInfo,
+  model = process.env.CODEX_MODEL,
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max',
 ): AsyncGenerator<string> {
   const args = [
     'exec', '--json',
@@ -184,13 +187,15 @@ export async function* streamCodex(
     '-c', 'web_search="disabled"',
     ...CODEX_DISABLED_FEATURES.flatMap(f => ['--disable', f]),
   ];
-  if (process.env.CODEX_MODEL) args.push('-m', process.env.CODEX_MODEL);
+  if (model) args.push('-m', model);
+  // Codex reasoning effort (config key model_reasoning_effort); xhigh/max map to its highest level.
+  if (effort) args.push('-c', `model_reasoning_effort="${effort === 'xhigh' || effort === 'max' ? 'high' : effort}"`);
   args.push('-'); // đọc prompt từ stdin
 
   // codex exec không có cờ system prompt → đặt chỉ dẫn ở đầu prompt.
   const prompt = `${system}\n\n===\n\n${transcriptPrompt(messages)}`;
 
-  if (process.env.CODEX_MODEL) onInfo?.({ model: process.env.CODEX_MODEL });
+  if (model) onInfo?.({ model });
   let sent = 0;
   let failure: string | null = null;
   for await (const ev of runJsonl(process.env.CODEX_BIN || 'codex', args, prompt, signal)) {

@@ -1,0 +1,26 @@
+# Send only build inputs. In particular, exclude host dependencies, .env files,
+# downloaded chart data, local reading histories and repository metadata.
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!.npmrc
+!next.config.js
+!next-env.d.ts
+!tsconfig.json
+!tailwind.config.ts
+!postcss.config.js
+!app/
+!app/**
+!components/
+!components/**
+!lib/
+!lib/**
+!README.md
+!research/
+!research/nishi-video-reading/
+!research/nishi-video-reading/康奈尔笔记/
+!research/nishi-video-reading/康奈尔笔记/*/
+!research/nishi-video-reading/康奈尔笔记/*/*.md
+!research/nishi-video-reading/康奈尔笔记/*/图/
+!research/nishi-video-reading/康奈尔笔记/*/图/命盘-*.json

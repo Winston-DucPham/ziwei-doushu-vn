@@ -127,11 +127,15 @@ export class Trace {
     if (metadata) this.setMetadata(metadata);
     const endTime = now();
     for (const o of this.observations) o.endTime ??= endTime; // observation bị bỏ dở (ví dụ client hủy)
+    const detailed = process.env.TRACE_CAPTURE_CONTENT === '1';
     const record = {
       id: this.id, name: this.name, sessionId: this.sessionId, startTime: this.startTime, endTime,
       durationMs: Date.parse(endTime) - Date.parse(this.startTime),
-      tags: this.tags, input: this.input, output: this.output, metadata: this.metadata,
-      observations: this.observations,
+      tags: this.tags, input: detailed ? this.input : undefined, output: detailed ? this.output : undefined,
+      metadata: detailed ? this.metadata : { outcome: this.metadata.outcome, review: this.metadata.review },
+      observations: detailed ? this.observations : this.observations.map(o => ({
+        ...o, input: undefined, output: undefined, metadata: undefined, statusMessage: undefined,
+      })),
     };
     writeFile(record);
     void sendLangfuse(record);

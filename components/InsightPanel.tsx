@@ -1,7 +1,9 @@
 'use client';
 import { useState, useRef, useEffect } from 'react';
 import { getSanFangSiZheng } from './ChartBoard';
+import AiContent from './AiContent';
 import ReadingPending from './ReadingPending';
+import PeerReviewToggle from './PeerReviewToggle';
 import { useReading } from './useReading';
 import { motion, AnimatePresence } from 'framer-motion';
 import type { ZiweiChart, Palace } from '@/lib/ziwei/types';
@@ -41,44 +43,6 @@ const TOPIC_PROMPTS: Record<string, string> = {
   personality: 'Từ cung Mệnh và các sao liên quan, bạn luận thế nào về tính cách của tôi?',
 };
 
-/** Render AI markdown: **【Title】** → gold header, **bold** → strong */
-function AiContent({ text, streaming }: { text: string; streaming?: boolean }) {
-  const lines = text.split('\n');
-  return (
-    <div className="space-y-0.5">
-      {lines.map((line, i) => {
-        const sectionMatch = line.match(/^\*\*【(.+?)】\*\*$/);
-        if (sectionMatch) {
-          return (
-            <div key={i} className="pt-3 pb-0.5 first:pt-0">
-              <span className="text-[11px] font-semibold tracking-wide" style={{ color: 'var(--t-gold)' }}>
-                【{sectionMatch[1]}】
-              </span>
-            </div>
-          );
-        }
-        if (line.trim() === '') return <div key={i} className="h-1" />;
-        const parts = line.split(/\*\*(.+?)\*\*/);
-        return (
-          <div key={i} className="text-[11px] leading-relaxed" style={{ color: 'var(--t-text2)' }}>
-            {parts.map((part, j) =>
-              j % 2 === 0
-                ? part
-                : <strong key={j} className="font-medium" style={{ color: 'var(--t-text)' }}>{part}</strong>
-            )}
-          </div>
-        );
-      })}
-      {streaming && (
-        <span
-          className="inline-block w-1.5 h-3 ml-0.5 animate-pulse rounded-sm align-middle"
-          style={{ background: 'var(--t-gold)', opacity: 0.6 }}
-        />
-      )}
-    </div>
-  );
-}
-
 export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: InsightPanelProps) {
   const [active, setActive] = useState('summary');
   const [lastPalace, setLastPalace] = useState('palace');
@@ -97,7 +61,7 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
     const [main, opposite, first, second] = names;
     const id = `palace-${selectedPalace.branch}`;
     setLastPalace(id);
-    openThread(id, `Luận cung ${main} của tôi: đối cung là ${opposite}, hai cung tam hợp là ${first} và ${second}. Đối chiếu sao và tứ hóa thực tế ở bốn cung với nguyên tắc trong Dataset v4 để giải thích các cung liên hệ với nhau thế nào.`);
+    openThread(id, `Luận cung ${main} của tôi: đối cung là ${opposite}, hai cung tam hợp là ${first} và ${second}. Đối chiếu các sao, vị trí Tuần/Triệt và tứ hóa thực tế ở bốn cung với nguyên tắc trong Dataset v4 để giải thích bản chất của cung, mặt thuận nghịch và diễn biến theo vận hạn.`);
   }, [chart, selectedPalace]);
 
   useEffect(() => {
@@ -134,6 +98,9 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
             );
           })}
         </div>
+        <div className="mt-1.5 flex justify-end">
+          <PeerReviewToggle />
+        </div>
       </div>
 
       {active === 'palace' && <p className="m-auto text-xs">Chọn một cung trên lá số để xem luận giải.</p>}
@@ -151,7 +118,7 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
 function ReadingThread({ chart, general, prompt, visible, title }: {
   chart: ZiweiChart; general: boolean; prompt: string; visible: boolean; title?: string;
 }) {
-  const { messages, loading, send, stop } = useReading(chart, general ? 'summary' : 'focused');
+  const { messages, loading, stage, send, stop } = useReading(chart, general ? 'summary' : 'focused');
   const [input, setInput] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const started = useRef(false);
@@ -224,7 +191,7 @@ function ReadingThread({ chart, general, prompt, visible, title }: {
                   <span style={{ color: 'var(--t-gold)', opacity: 0.4 }}>✦</span>
                   Giải đọc mệnh lý
                 </div>
-                <AiContent text={msg.content} streaming={loading && isLastMsg} />
+                <AiContent sources={msg.sources} text={msg.content} streaming={loading && isLastMsg} />
               </motion.div>
             );
           })}
@@ -233,7 +200,7 @@ function ReadingThread({ chart, general, prompt, visible, title }: {
         {messages[messages.length - 1]?.stopped && (
           <p role="status" className="text-xs" style={{ color: 'var(--t-faint)' }}>Đã dừng trả lời.</p>
         )}
-        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending />}
+        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending stage={stage} />}
 
       </div>
 

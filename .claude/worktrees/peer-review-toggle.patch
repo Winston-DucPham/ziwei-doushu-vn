@@ -1,0 +1,455 @@
+diff --git a/app/api/interpret/route.ts b/app/api/interpret/route.ts
+index 1be4d2f..0c4b552 100644
+--- a/app/api/interpret/route.ts
++++ b/app/api/interpret/route.ts
+@@ -10,7 +10,7 @@ import { datasetKey } from '@/lib/ai/dataset-v4';
+ import { Trace } from '@/lib/ai/trace';
+ import { getSiHuaByStem } from '@/lib/ziwei/sihua';
+ import { detectPatterns } from '@/lib/ziwei/patterns';
+-import { reviewConfig, agentTarget, type AgentRole } from '@/lib/ai/review/config';
++import { reviewConfig, agentTarget, withClientChoice, clientMayToggle, type AgentRole } from '@/lib/ai/review/config';
+ import { runReviewPipeline, presentAnswer, reviewEvent, GeneratorError, type CallAgent } from '@/lib/ai/review/pipeline';
+ 
+ /**
+@@ -216,9 +216,9 @@ const callAgent: CallAgent = async (role: AgentRole, req, signal) => {
+ 
+ // ─── Request ─────────────────────────────────────────────────────────────────
+ 
+-function parseBody(body: unknown): { chart: ZiweiChart; messages: ChatTurn[]; sessionId?: string; summary: boolean } | null {
++function parseBody(body: unknown): { chart: ZiweiChart; messages: ChatTurn[]; sessionId?: string; summary: boolean; review?: boolean } | null {
+   if (!body || typeof body !== 'object') return null;
+-  const { chart, messages, sessionId } = body as { chart?: ZiweiChart; messages?: unknown; sessionId?: unknown };
++  const { chart, messages, sessionId, review } = body as { chart?: ZiweiChart; messages?: unknown; sessionId?: unknown; review?: unknown };
+   if (!chart || !Array.isArray(chart.palaces) || chart.palaces.length !== 12) return null;
+   if (!Array.isArray(messages) || messages.length === 0) return null;
+   const clean: ChatTurn[] = [];
+@@ -233,7 +233,7 @@ function parseBody(body: unknown): { chart: ZiweiChart; messages: ChatTurn[]; se
+   while (clean.length && clean[0].role !== 'user') clean.shift();
+   if (!clean.length || clean[clean.length - 1].role !== 'user') return null;
+   const sid = typeof sessionId === 'string' && /^[\w-]{1,64}$/.test(sessionId) ? sessionId : undefined;
+-  return { chart, messages: clean, sessionId: sid, summary: 'mode' in body && body.mode === 'summary' };
++  return { chart, messages: clean, sessionId: sid, summary: 'mode' in body && body.mode === 'summary', review: typeof review === 'boolean' ? review : undefined };
+ }
+ 
+ /** Nguồn được ghi trong câu trả lời — để kiểm tra AI có thật sự dựa vào dataset / tư liệu không. */
+@@ -257,6 +257,11 @@ function jsonError(status: number, message: string) {
+   });
+ }
+ 
++/** GET /api/interpret → mặc định kiểm định chéo của server, để nút bật/tắt hiển thị đúng trạng thái. */
++export function GET() {
++  return Response.json({ review: reviewConfig().mode, locked: !clientMayToggle() }, { headers: { 'Cache-Control': 'no-store' } });
++}
++
+ export async function POST(req: Request) {
+   const chain = providerChain();
+   if (typeof chain === 'string') return jsonError(500, chain);
+@@ -268,7 +273,7 @@ export async function POST(req: Request) {
+     parsed = null;
+   }
+   if (!parsed) return jsonError(400, 'Dữ liệu yêu cầu không hợp lệ');
+-  const { chart, messages, sessionId, summary } = parsed;
++  const { chart, messages, sessionId, summary, review: reviewRequested } = parsed;
+ 
+   // Lọc tư liệu theo câu hỏi mới nhất; bỏ câu dặn ngôn ngữ chung (có nhắc "Mệnh", "Tử Vi" làm ví dụ) để không lệch trọng tâm.
+   const question = messages[messages.length - 1].content.replace(/Hãy trả lời hoàn toàn bằng tiếng Việt[^\n]*/g, '');
+@@ -345,7 +350,7 @@ export async function POST(req: Request) {
+     trace.end(null, { outcome: 'aborted' });
+     return new Response(null, { status: 499 });
+   }
+-  const review = reviewConfig();
++  const review = withClientChoice(reviewConfig(), reviewRequested);
+   if (review.mode !== 'off') trace.addTags(`review-${review.mode}`);
+   const streamAbort = new AbortController();
+   const signal = AbortSignal.any([req.signal, streamAbort.signal]);
+diff --git a/components/ChatPanel.tsx b/components/ChatPanel.tsx
+index dbc768c..1256102 100644
+--- a/components/ChatPanel.tsx
++++ b/components/ChatPanel.tsx
+@@ -2,6 +2,7 @@
+ import { useState, useRef, useEffect } from 'react';
+ import AiContent from './AiContent';
+ import ReadingPending from './ReadingPending';
++import PeerReviewToggle from './PeerReviewToggle';
+ import { useReading } from './useReading';
+ import { motion, AnimatePresence } from 'framer-motion';
+ import type { ZiweiChart } from '@/lib/ziwei/types';
+@@ -21,7 +22,7 @@ const PRESET_QUESTIONS = [
+ ];
+ 
+ export default function ChatPanel({ chart }: ChatPanelProps) {
+-  const { messages, loading, send, stop } = useReading(chart);
++  const { messages, loading, stage, send, stop } = useReading(chart);
+   const [input, setInput] = useState('');
+   const scrollRef = useRef<HTMLDivElement>(null);
+ 
+@@ -38,9 +39,12 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
+   return (
+     <div className="flex flex-col h-full rounded-xl overflow-hidden card-glass">
+       {/* 标题 */}
+-      <div className="px-4 py-3 flex-shrink-0" style={{ borderBottom: '1px solid var(--t-border)' }}>
+-        <h3 className="text-xs font-medium tracking-widest" style={{ color: 'var(--t-gold)' }}>Giải đọc lá số AI</h3>
+-        <p className="text-[10px] mt-0.5" style={{ color: 'var(--t-faint)' }}>Theo lá số và Dataset v4</p>
++      <div className="px-4 py-3 flex-shrink-0 flex items-start justify-between gap-2" style={{ borderBottom: '1px solid var(--t-border)' }}>
++        <div>
++          <h3 className="text-xs font-medium tracking-widest" style={{ color: 'var(--t-gold)' }}>Giải đọc lá số AI</h3>
++          <p className="text-[10px] mt-0.5" style={{ color: 'var(--t-faint)' }}>Theo lá số và Dataset v4</p>
++        </div>
++        <PeerReviewToggle disabled={loading} />
+       </div>
+ 
+       {/* 消息列表 */}
+@@ -90,7 +94,7 @@ export default function ChatPanel({ chart }: ChatPanelProps) {
+         {messages[messages.length - 1]?.stopped && (
+           <p role="status" className="text-xs" style={{ color: 'var(--t-faint)' }}>Đã dừng trả lời.</p>
+         )}
+-        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending />}
++        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending stage={stage} />}
+       </div>
+ 
+       {/* 预设问题 */}
+diff --git a/components/InsightPanel.tsx b/components/InsightPanel.tsx
+index 0dd8c32..8b2df49 100644
+--- a/components/InsightPanel.tsx
++++ b/components/InsightPanel.tsx
+@@ -3,6 +3,7 @@ import { useState, useRef, useEffect } from 'react';
+ import { getSanFangSiZheng } from './ChartBoard';
+ import AiContent from './AiContent';
+ import ReadingPending from './ReadingPending';
++import PeerReviewToggle from './PeerReviewToggle';
+ import { useReading } from './useReading';
+ import { motion, AnimatePresence } from 'framer-motion';
+ import type { ZiweiChart, Palace } from '@/lib/ziwei/types';
+@@ -97,6 +98,9 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
+             );
+           })}
+         </div>
++        <div className="mt-1.5 flex justify-end">
++          <PeerReviewToggle />
++        </div>
+       </div>
+ 
+       {active === 'palace' && <p className="m-auto text-xs">Chọn một cung trên lá số để xem luận giải.</p>}
+@@ -114,7 +118,7 @@ export default function InsightPanel({ chart, selectedPalace, selectedSiHua }: I
+ function ReadingThread({ chart, general, prompt, visible, title }: {
+   chart: ZiweiChart; general: boolean; prompt: string; visible: boolean; title?: string;
+ }) {
+-  const { messages, loading, send, stop } = useReading(chart, general ? 'summary' : 'focused');
++  const { messages, loading, stage, send, stop } = useReading(chart, general ? 'summary' : 'focused');
+   const [input, setInput] = useState('');
+   const scrollRef = useRef<HTMLDivElement>(null);
+   const started = useRef(false);
+@@ -196,7 +200,7 @@ function ReadingThread({ chart, general, prompt, visible, title }: {
+         {messages[messages.length - 1]?.stopped && (
+           <p role="status" className="text-xs" style={{ color: 'var(--t-faint)' }}>Đã dừng trả lời.</p>
+         )}
+-        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending />}
++        {loading && messages[messages.length - 1]?.role === 'user' && <ReadingPending stage={stage} />}
+ 
+       </div>
+ 
+diff --git a/components/PeerReviewToggle.tsx b/components/PeerReviewToggle.tsx
+new file mode 100644
+index 0000000..9451487
+--- /dev/null
++++ b/components/PeerReviewToggle.tsx
+@@ -0,0 +1,40 @@
++'use client';
++import { usePeerReview } from './usePeerReview';
++
++/** Nút bật/tắt kiểm định chéo đa tác tử cho câu trả lời AI. */
++export default function PeerReviewToggle({ disabled }: { disabled?: boolean }) {
++  const { enabled, locked, toggle } = usePeerReview();
++  const title = locked
++    ? 'Máy chủ đã cố định chế độ kiểm định chéo.'
++    : enabled
++      ? 'Đang bật: câu trả lời được đối chiếu lá số và kiểm định chéo trước khi hiển thị (chậm hơn, không hiện từng chữ).'
++      : 'Đang tắt: câu trả lời hiển thị ngay khi đang viết, chưa qua kiểm định chéo.';
++  return (
++    <button
++      type="button"
++      role="switch"
++      aria-checked={enabled}
++      onClick={toggle}
++      disabled={disabled || locked}
++      title={title}
++      className="flex items-center gap-1.5 rounded-full px-2 py-1 text-[10px] font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
++      style={{
++        background: enabled ? 'rgba(212,168,67,0.12)' : 'transparent',
++        border: `1px solid ${enabled ? 'rgba(212,168,67,0.3)' : 'var(--t-border)'}`,
++        color: enabled ? 'var(--t-gold)' : 'var(--t-faint)',
++      }}
++    >
++      <span
++        aria-hidden="true"
++        className="relative inline-block h-3 w-5 rounded-full transition-colors"
++        style={{ background: enabled ? 'rgba(212,168,67,0.6)' : 'var(--t-border)' }}
++      >
++        <span
++          className="absolute top-0.5 h-2 w-2 rounded-full bg-white transition-all"
++          style={{ left: enabled ? '0.625rem' : '0.125rem' }}
++        />
++      </span>
++      Kiểm định chéo: {enabled ? 'Bật' : 'Tắt'}
++    </button>
++  );
++}
+diff --git a/components/ReadingPending.tsx b/components/ReadingPending.tsx
+index 7b381aa..15e80fd 100644
+--- a/components/ReadingPending.tsx
++++ b/components/ReadingPending.tsx
+@@ -1,8 +1,16 @@
+-export default function ReadingPending() {
++const STAGES: Record<string, string> = {
++  generating: 'Đang soạn luận giải…',
++  checking: 'Đang đối chiếu với lá số…',
++  reviewing: 'Đang kiểm định chéo…',
++  critic: 'Đang so sánh hai bản luận giải độc lập…',
++  revising: 'Đang sửa theo góp ý kiểm định…',
++};
++
++export default function ReadingPending({ stage }: { stage?: string | null }) {
+   return (
+     <div role="status" className="flex items-center gap-2 py-2 text-xs" style={{ color: 'var(--t-text2)' }}>
+       <span aria-hidden="true" className="reading-pending-dots"><i /><i /><i /></span>
+-      Đang chuẩn bị câu trả lời…
++      {(stage && STAGES[stage]) || 'Đang chuẩn bị câu trả lời…'}
+     </div>
+   );
+ }
+diff --git a/components/usePeerReview.ts b/components/usePeerReview.ts
+new file mode 100644
+index 0000000..58b5334
+--- /dev/null
++++ b/components/usePeerReview.ts
+@@ -0,0 +1,62 @@
++'use client';
++import { useSyncExternalStore } from 'react';
++
++/**
++ * Bật/tắt kiểm định chéo (peer-review) cho /api/interpret.
++ * Lựa chọn lưu ở localStorage và dùng chung cho mọi khung giải đọc (kể cả tab khác).
++ * Chưa chọn → không gửi gì, server dùng AI_REVIEW_MODE; nút hiển thị theo mặc định của server.
++ */
++const KEY = 'ziwei.peerReview';
++const listeners = new Set<() => void>();
++let server: { enabled: boolean; locked: boolean } | null = null;
++let fetching = false;
++
++function stored(): boolean | null {
++  try {
++    const v = localStorage.getItem(KEY);
++    return v === '1' ? true : v === '0' ? false : null;
++  } catch {
++    return null;
++  }
++}
++const emit = () => listeners.forEach(l => l());
++
++function subscribe(listener: () => void) {
++  listeners.add(listener);
++  const onStorage = (e: StorageEvent) => { if (e.key === KEY) listener(); };
++  window.addEventListener('storage', onStorage);
++  if (!fetching) {
++    fetching = true;
++    fetch('/api/interpret', { cache: 'no-store' })
++      .then(r => (r.ok ? r.json() : null))
++      .then(d => { if (d) { server = { enabled: d.review !== 'off', locked: !!d.locked }; emit(); } })
++      .catch(() => { fetching = false; });
++  }
++  return () => {
++    listeners.delete(listener);
++    window.removeEventListener('storage', onStorage);
++  };
++}
++
++// Snapshot must be a stable primitive for useSyncExternalStore.
++const snapshot = () => `${stored()}|${server?.enabled ?? ''}|${server?.locked ?? ''}`;
++
++/** Value to send with a request: undefined = let the server decide. */
++export function peerReviewChoice(): boolean | undefined {
++  if (server?.locked) return undefined;
++  return stored() ?? undefined;
++}
++
++export function usePeerReview() {
++  const snap = useSyncExternalStore(subscribe, snapshot, () => 'null||');
++  const [pref, serverEnabled, locked] = snap.split('|');
++  const enabled = locked === 'true' ? serverEnabled === 'true' : pref === 'null' ? serverEnabled === 'true' : pref === 'true';
++  return {
++    enabled,
++    locked: locked === 'true',
++    toggle() {
++      try { localStorage.setItem(KEY, enabled ? '0' : '1'); } catch { /* private mode: không lưu được */ }
++      emit();
++    },
++  };
++}
+diff --git a/components/useReading.ts b/components/useReading.ts
+index bfd896f..3fd7f08 100644
+--- a/components/useReading.ts
++++ b/components/useReading.ts
+@@ -2,6 +2,7 @@
+ import { useEffect, useRef, useState } from 'react';
+ import type { ZiweiChart } from '@/lib/ziwei/types';
+ import { readAnswer, type AnswerSources } from '@/lib/ai/read-answer';
++import { peerReviewChoice } from './usePeerReview';
+ 
+ interface Message {
+   role: 'user' | 'assistant';
+@@ -14,6 +15,8 @@ interface Message {
+ export function useReading(chart: ZiweiChart, mode: 'summary' | 'focused' = 'focused') {
+   const [messages, setMessages] = useState<Message[]>([]);
+   const [loading, setLoading] = useState(false);
++  /** Bước kiểm định chéo đang chạy (generating / checking / reviewing / critic / revising). */
++  const [stage, setStage] = useState<string | null>(null);
+   const active = useRef<AbortController | null>(null);
+ 
+   useEffect(() => () => {
+@@ -37,6 +40,7 @@ export function useReading(chart: ZiweiChart, mode: 'summary' | 'focused' = 'foc
+     const controller = new AbortController();
+     active.current = controller;
+     setLoading(true);
++    setStage(null);
+     const user: Message = { role: 'user', content: text, hidden };
+     setMessages(prev => [...prev, user]);
+     const history = [...messages.filter(m => !(m.stopped && m.role === 'user')), user]
+@@ -51,14 +55,16 @@ export function useReading(chart: ZiweiChart, mode: 'summary' | 'focused' = 'foc
+         method: 'POST',
+         headers: { 'Content-Type': 'application/json' },
+         signal: controller.signal,
+-        body: JSON.stringify({ chart, messages: history, mode }),
++        body: JSON.stringify({ chart, messages: history, mode, review: peerReviewChoice() }),
+       });
+       if (res.status === 404) throw new Error('api-missing');
+       if (!res.ok || !res.body) throw new Error('Yêu cầu thất bại');
+ 
+       let answer = '';
+       let sources: AnswerSources = {};
+-      for await (const delta of readAnswer(res.body, found => { sources = { ...sources, ...found }; })) {
++      for await (const delta of readAnswer(res.body, found => { sources = { ...sources, ...found }; }, event => {
++        if (event.stage && !controller.signal.aborted) setStage(event.stage);
++      })) {
+         if (controller.signal.aborted) return;
+         answer += delta;
+         if (!answer.trim()) continue;
+@@ -81,9 +87,10 @@ export function useReading(chart: ZiweiChart, mode: 'summary' | 'focused' = 'foc
+       if (active.current === controller) {
+         active.current = null;
+         setLoading(false);
++        setStage(null);
+       }
+     }
+   }
+ 
+-  return { messages, loading, send, stop };
++  return { messages, loading, stage, send, stop };
+ }
+diff --git a/lib/ai/read-answer.ts b/lib/ai/read-answer.ts
+index d0b1a41..61b7b65 100644
+--- a/lib/ai/read-answer.ts
++++ b/lib/ai/read-answer.ts
+@@ -1,7 +1,10 @@
+ export type AnswerSources = Record<string, { excerpt: string; url?: string }>;
+ 
+ /** Read the answer text from /api/interpret, retaining SSE lines split across chunks. */
+-export async function* readAnswer(body: ReadableStream<Uint8Array>, onSources?: (sources: AnswerSources) => void) {
++/** Non-text events from review mode: progress `stage` and the final `review` summary. */
++export interface AnswerEvent { stage?: string; review?: { status: string; score: number | null; threshold: number; revisions: number } }
++
++export async function* readAnswer(body: ReadableStream<Uint8Array>, onSources?: (sources: AnswerSources) => void, onEvent?: (event: AnswerEvent) => void) {
+   const reader = body.getReader();
+   const decoder = new TextDecoder();
+   let pending = '';
+@@ -16,6 +19,7 @@ export async function* readAnswer(body: ReadableStream<Uint8Array>, onSources?:
+         if (payload === '[DONE]') return;
+         const event = JSON.parse(payload);
+         if (event.sources) onSources?.(event.sources);
++        if (event.stage || event.review) onEvent?.({ stage: event.stage, review: event.review });
+         const text = event.delta?.text;
+         if (typeof text === 'string' && text) yield text;
+       }
+diff --git a/lib/ai/review/config.ts b/lib/ai/review/config.ts
+index ec009c4..c214078 100644
+--- a/lib/ai/review/config.ts
++++ b/lib/ai/review/config.ts
+@@ -10,6 +10,7 @@
+  *   AI_REVIEW_LANES           parallel | single          (default parallel: structure lane ∥ interpretation lane)
+  *   AI_REVIEW_ON_BLOCK        withhold | mark            (default withhold: never show an answer with critical errors)
+  *   AI_REVIEW_EXPOSE          1 → full findings in the SSE `review` event (debug only; default: status summary only)
++ *   AI_REVIEW_ALLOW_CLIENT    0 → ignore the UI toggle (request `review: boolean`); default 1
+  *   AI_<ROLE>_PROVIDER        provider for REVIEWER / INTERPRETER_B / CRITIC (default: AI_PROVIDER)
+  *   AI_<ROLE>_MODEL           model override for GENERATOR / REVIEWER / INTERPRETER_B / CRITIC
+  */
+@@ -53,3 +54,15 @@ export function agentTarget(role: AgentRole, env: NodeJS.ProcessEnv = process.en
+     model: env[`AI_${key}_MODEL`]?.trim() || undefined,
+   };
+ }
++
++/** Whether the UI toggle may override AI_REVIEW_MODE. */
++export const clientMayToggle = (env: NodeJS.ProcessEnv = process.env) => env.AI_REVIEW_ALLOW_CLIENT !== '0';
++
++/**
++ * Apply the UI toggle (request body `review: boolean`) on top of the env config.
++ * true → keep the configured mode, or `review` when the env has it off; false → off.
++ */
++export function withClientChoice(cfg: ReviewConfig, requested: boolean | undefined, env: NodeJS.ProcessEnv = process.env): ReviewConfig {
++  if (requested === undefined || !clientMayToggle(env)) return cfg;
++  return { ...cfg, mode: requested ? (cfg.mode === 'off' ? 'review' : cfg.mode) : 'off' };
++}
+diff --git a/scripts/regression/interpret-review-route.test.ts b/scripts/regression/interpret-review-route.test.ts
+index 59fdd8d..84905c1 100644
+--- a/scripts/regression/interpret-review-route.test.ts
++++ b/scripts/regression/interpret-review-route.test.ts
+@@ -103,6 +103,22 @@ console.log(JSON.stringify({ type: 'result', usage: { input_tokens: 10, output_t
+     ev = events(raw);
+     assert.ok(ev.filter(e => e.delta).length > 1, 'streams in chunks as before');
+     assert.ok(!ev.some(e => e.review || e.stage));
++    // 4. UI toggle: request `review` overrides the env default both ways, unless locked; GET reports the default.
++    const { GET } = await import('../../app/api/interpret/route');
++    assert.deepEqual(await GET().json(), { review: 'off', locked: false });
++    const askWith = (review: boolean) => POST(new Request('http://localhost/api/interpret', {
++      method: 'POST', body: JSON.stringify({ chart, review, messages: [{ role: 'user', content: 'Luận cung Huynh Đệ của tôi' }] }),
++    }));
++    ev = events(await (await askWith(true)).text());
++    assert.equal(ev.find(e => e.review)?.review.status, 'validated', 'toggle on → reviewed although env is off');
++    process.env.AI_REVIEW_MODE = 'review';
++    ev = events(await (await askWith(false)).text());
++    assert.ok(!ev.some(e => e.review) && ev.filter(e => e.delta).length > 1, 'toggle off → plain streaming although env is on');
++    process.env.AI_REVIEW_ALLOW_CLIENT = '0';
++    assert.deepEqual(await GET().json(), { review: 'review', locked: true });
++    ev = events(await (await askWith(false)).text());
++    assert.ok(ev.some(e => e.review), 'locked server ignores the toggle');
++    delete process.env.AI_REVIEW_ALLOW_CLIENT;
+     console.log('interpret-review-route passed');
+   } finally {
+     process.chdir(cwd);
+diff --git a/scripts/regression/interpret-review.test.ts b/scripts/regression/interpret-review.test.ts
+index f2a0509..867ca72 100644
+--- a/scripts/regression/interpret-review.test.ts
++++ b/scripts/regression/interpret-review.test.ts
+@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
+ import { generateChart } from '../../lib/ziwei/algorithm';
+ import { checkInterpretation, verifyChartFact } from '../../lib/ai/review/chart-check';
+ import { decide, parseReview, weightedScore, SchemaError, type Scores } from '../../lib/ai/review/schema';
+-import { reviewConfig } from '../../lib/ai/review/config';
++import { reviewConfig, withClientChoice } from '../../lib/ai/review/config';
+ import { fence } from '../../lib/ai/review/prompts';
+ import { runReviewPipeline, presentAnswer, reviewEvent, GeneratorError, type CallAgent, type AgentCall } from '../../lib/ai/review/pipeline';
+ import type { AgentRole, ReviewConfig } from '../../lib/ai/review/config';
+@@ -101,6 +101,15 @@ test('threshold is configurable', () => {
+   assert.deepEqual([cfg.mode, cfg.threshold, cfg.maxRevisions, cfg.parallelLanes], ['strict', 85, 5, false]);
+   assert.equal(reviewConfig({} as unknown as NodeJS.ProcessEnv).mode, 'off');
+ });
++test('UI toggle overrides the env mode unless locked', () => {
++  const env = (o: Record<string, string>) => o as unknown as NodeJS.ProcessEnv;
++  const off = reviewConfig(env({})), strict = reviewConfig(env({ AI_REVIEW_MODE: 'strict' }));
++  assert.equal(withClientChoice(off, true, env({})).mode, 'review');
++  assert.equal(withClientChoice(strict, true, env({})).mode, 'strict');
++  assert.equal(withClientChoice(strict, false, env({})).mode, 'off');
++  assert.equal(withClientChoice(strict, undefined, env({})).mode, 'strict');
++  assert.equal(withClientChoice(strict, false, env({ AI_REVIEW_ALLOW_CLIENT: '0' })).mode, 'strict');
++});
+ test('interpretive findings cannot be critical', () => {
+   const r = parseReview(JSON.stringify({ verdict: 'BLOCK', scores: SCORES(5), findings: [{ category: 'disagreement', severity: 'critical', kind: 'objective', explanation: 'school' }] }), 'reviewer');
+   assert.equal(r.findings[0].severity, 'major');
